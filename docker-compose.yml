@@ -1,0 +1,30 @@
+# ─── Développement local ──────────────────────────────────────────────────────
+# Lance l'addon security précompilé (après npm run build dans api/ et web/)
+# Pour le hot-reload, préférer :
+#   cd api && npm run start:dev  (NestJS :3110)
+#   cd web && npm run dev        (Vite :5175)
+
+services:
+  security:
+    build: .
+    container_name: uhq-addon-security
+    restart: unless-stopped
+    ports:
+      - "3110:3110"
+    environment:
+      PORT:          3110
+      PANEL_URL:     http://host.docker.internal:8000
+      DB_PATH:       /app/data/security-data.json
+      NODE_ENV:      production
+      # PANEL_API_KEY: votre-clé-api-panel
+    volumes:
+      - security_data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3110/uhq-manifest.json"]
+      interval: 30s
+      timeout:  5s
+      retries:  3
+
+volumes:
+  security_data:
+    driver: local
