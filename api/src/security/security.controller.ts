@@ -75,7 +75,9 @@ export class SecurityController {
    * du mot de passe de l'admin — même chemin que les secrets d'Orders pour réutiliser ce mécanisme.
    */
   @Get('payments/settings/reveal')
-  async reveal(@Req() req: Request, @Query('key') key: string) {
+  async reveal(@Req() req: Request, @Headers('x-panel-key') panelKey: string | undefined, @Query('key') key: string) {
+    // Clé API du panel obligatoire : prouve que l'appel vient du panel, APRÈS sa vérification du mot de passe (pas d'un jeton admin seul).
+    this.auth.requirePanelKey(panelKey);
     await this.auth.requireAdmin(req);
     return { value: this.svc.reveal(String(key ?? '')) };
   }
