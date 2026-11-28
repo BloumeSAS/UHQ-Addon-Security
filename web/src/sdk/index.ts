@@ -39,7 +39,7 @@ function browserSummary(): string {
   const ua = navigator.userAgent;
   const b = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Other';
   const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Other';
-  return `${b} · ${os}`;
+  return `${b} - ${os}`;
 }
 
 async function collect(action: Action): Promise<{ token: string; assessment?: unknown }> {
