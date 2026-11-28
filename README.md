@@ -9,6 +9,7 @@ Official free add-on for [UHQ Panel OS](https://github.com/BloumeSAS/UHQ-Panel-O
 [![Release](https://img.shields.io/github/v/release/BloumeSAS/UHQ-Addon-Security?color=f97316)](https://github.com/BloumeSAS/UHQ-Addon-Security/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-0ea5e9)](https://uhq-panel-os-docs.bloume.fr/addons/official/security)
+[![Video](https://img.shields.io/badge/video-YouTube-red?logo=youtube)](https://youtu.be/kQJuCGh7cV8)
 [![BloumeID](https://img.shields.io/npm/v/@bloume/id?label=%40bloume%2Fid&color=635bff)](https://www.npmjs.com/package/@bloume/id)
 
 🇬🇧 English · [🇫🇷 Français](README.fr.md)
