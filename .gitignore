@@ -8,3 +8,4 @@ out/
 data-test.json*
 out/
 data-test.json*
+web/public/sdk.js

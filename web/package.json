@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && vite build -c vite.sdk.config.ts",
+    "build": "tsc && vite build -c vite.sdk.config.ts && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
