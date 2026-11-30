@@ -41,13 +41,13 @@ export class SecurityController {
   @Get('admin/events')
   async events(@Req() req: Request, @Query('decision') decision?: string, @Query('action') action?: string, @Query('q') q?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
     await this.auth.requireAdmin(req);
-    return this.svc.events({ decision, action, q: q?.slice(0, 80), limit: limit ? Number(limit) : undefined, offset: offset ? Number(offset) : undefined });
+    return this.svc.events({ decision, action, q: (typeof q === 'string' ? q.slice(0, 80) : undefined), limit: limit ? Number(limit) : undefined, offset: offset ? Number(offset) : undefined });
   }
 
   @Get('admin/devices')
   async devices(@Req() req: Request, @Query('q') q?: string, @Query('banned') banned?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
     await this.auth.requireAdmin(req);
-    return this.svc.devices({ q: q?.slice(0, 80), banned: banned === '1', limit: limit ? Number(limit) : undefined, offset: offset ? Number(offset) : undefined });
+    return this.svc.devices({ q: (typeof q === 'string' ? q.slice(0, 80) : undefined), banned: banned === '1', limit: limit ? Number(limit) : undefined, offset: offset ? Number(offset) : undefined });
   }
 
   @Post('admin/devices/:id/ban')

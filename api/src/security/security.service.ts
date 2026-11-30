@@ -5,6 +5,7 @@ import { createHash, randomBytes, randomUUID } from 'crypto';
 const { BloumeIDServer } = require('@bloume/id/server') as { BloumeIDServer: new (c: { secretKey: string; endpoint?: string; timeoutMs?: number }) => { verifyRequest(id: string): Promise<any>; unsealResult(s: string): any } };
 import { CollectDto, CheckDto } from './security.dto';
 import { Action, Decision, DEFAULT_SETTINGS, Device, SECRET_KEYS, SecurityEvent, SecuritySettings, StoreService } from './store.service';
+import { own, safeKey, stripTrailingSlashes } from '../common/own';
 
 const MASK = '••••••••';
 const TOKEN_TTL_MS = 10 * 60_000;
@@ -48,7 +49,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
         bloumeid: s.engineBloumeid,
         thumbmark: s.engineThumbmark,
         fingerprintjs: s.engineFingerprintjs,
-        bloumeidServer: s.bloumeidServerEnabled && s.bloumeidEndpoint && s.bloumeidPublicKey ? { endpoint: `${s.bloumeidEndpoint.replace(/\/+$/, '')}/api/v1/fingerprint`, publicKey: s.bloumeidPublicKey } : null,
+        bloumeidServer: s.bloumeidServerEnabled && s.bloumeidEndpoint && s.bloumeidPublicKey ? { endpoint: `${stripTrailingSlashes(s.bloumeidEndpoint)}/api/v1/fingerprint`, publicKey: s.bloumeidPublicKey } : null,
         fingerprintPro: s.fpProEnabled && s.fpProPublicKey ? { publicKey: s.fpProPublicKey, region: s.fpProRegion } : null,
       },
       badge: s.showBadge,
@@ -150,7 +151,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
 
   private async verifyBloumeid(requestId: string, sealed: string) {
     try {
-      const srv = new BloumeIDServer({ secretKey: this.s.bloumeidSecretKey, endpoint: this.s.bloumeidEndpoint.replace(/\/+$/, ''), timeoutMs: 3000 });
+      const srv = new BloumeIDServer({ secretKey: this.s.bloumeidSecretKey, endpoint: stripTrailingSlashes(this.s.bloumeidEndpoint), timeoutMs: 3000 });
       if (sealed) return srv.unsealResult(sealed);
       if (requestId) return await srv.verifyRequest(requestId);
     } catch (e: any) {
@@ -193,7 +194,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
       if (t.action !== action) { a.reasons.push('ACTION_MISMATCH'); a.score = Math.min(100, a.score + 50); }
     }
 
-    const dev = a.device_id ? this.store.data.devices[a.device_id] : undefined;
+    const dev = a.device_id ? own(this.store.data.devices, a.device_id) : undefined;
     if (dev?.banned) { a.reasons.push('BANNED_DEVICE'); a.score = 100; }
     if (action === 'register' && dev) {
       const accounts = Object.keys(dev.accounts).length;
@@ -201,7 +202,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
       const recent = dev.signups.filter((x) => Date.now() - Date.parse(x) < DAY).length;
       if (s.maxSignupsPerDeviceDay > 0 && recent >= s.maxSignupsPerDeviceDay) { a.reasons.push('TOO_MANY_SIGNUPS'); a.score = Math.min(100, a.score + 60); }
     }
-    if (action === 'login' && userId && dev && !dev.accounts[userId]) a.reasons.push('NEW_DEVICE');
+    if (action === 'login' && userId && dev && !own(dev.accounts, userId)) a.reasons.push('NEW_DEVICE');
     if (action === 'login' && userId && !dev && a.device_id) a.reasons.push('NEW_DEVICE');
 
     let would: Decision = a.score >= s.blockThreshold ? 'block' : a.score >= s.flagThreshold ? 'flag' : 'allow';
@@ -224,15 +225,15 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
   private touchDevice(a: Assessment, decision: Decision, action: Action, userId: string | null, email: string) {
     const now = new Date().toISOString();
     const id = a.device_id as string;
-    const d: Device = this.store.data.devices[id] ?? { id, hw: a.hw, first_seen: now, last_seen: now, accounts: {}, signups: [], browser: a.browser, banned: false, ban_note: '', max_score: 0, seen: 0 };
+    const d: Device = own(this.store.data.devices, id) ?? { id, hw: a.hw, first_seen: now, last_seen: now, accounts: {}, signups: [], browser: a.browser, banned: false, ban_note: '', max_score: 0, seen: 0 };
     d.last_seen = now;
     d.seen += 1;
     d.max_score = Math.max(d.max_score, a.score);
     if (a.browser) d.browser = a.browser;
     if (a.hw) d.hw = a.hw;
-    if (decision !== 'block' && userId) d.accounts[userId] = email;
+    if (decision !== 'block' && userId) d.accounts[safeKey(userId)] = email;
     if (decision !== 'block' && action === 'register') d.signups = [...d.signups.filter((x) => Date.now() - Date.parse(x) < 7 * DAY), now];
-    this.store.data.devices[id] = d;
+    this.store.data.devices[safeKey(id)] = d;
   }
 
   /** Inscription réussie : le panel rattache le nouveau compte à l'appareil de l'événement. */
@@ -241,8 +242,8 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
     if (!ev) return false;
     ev.user_id = clean(userId, 100);
     ev.email = clean(email, 200).toLowerCase();
-    const d = ev.device_id ? this.store.data.devices[ev.device_id] : undefined;
-    if (d) d.accounts[ev.user_id] = ev.email;
+    const d = ev.device_id ? own(this.store.data.devices, ev.device_id) : undefined;
+    if (d) d.accounts[safeKey(ev.user_id)] = ev.email;
     this.store.persist();
     return true;
   }
@@ -295,7 +296,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
   }
 
   ban(id: string, banned: boolean, note?: string) {
-    const d = this.store.data.devices[id];
+    const d = own(this.store.data.devices, id);
     if (!d) throw new NotFoundException('DEVICE_NOT_FOUND');
     d.banned = banned;
     d.ban_note = banned ? clean(note ?? '', 200) : '';
@@ -306,7 +307,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
   /** Appareils vus sur MON compte (page utilisateur). */
   myDevices(userId: string) {
     return Object.values(this.store.data.devices)
-      .filter((d) => d.accounts[userId])
+      .filter((d) => own(d.accounts, userId))
       .sort((x, y) => Date.parse(y.last_seen) - Date.parse(x.last_seen))
       .map((d) => ({ id: d.id.slice(0, 8), browser: d.browser, first_seen: d.first_seen, last_seen: d.last_seen, seen: d.seen }));
   }
