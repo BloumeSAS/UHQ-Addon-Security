@@ -1,27 +1,12 @@
 /**
- * SDK de l'addon Sécurité — script `sdk.js` chargé par les pages de connexion / inscription du panel.
- *
- * Moteurs (tous open source, empaquetés ici, aucune requête vers un tiers par défaut) :
- *   - BloumeID (@bloume/id) : 104 signaux + sondes anti-spoof / anti-bot (détection des « mensonges » du navigateur,
- *     la même famille de tests que CreepJS) ;
- *   - ThumbmarkJS ; FingerprintJS (version open source, télémétrie désactivée).
- * Optionnels (configurés par l'admin, vérifiés CÔTÉ SERVEUR par l'addon) : serveur BloumeID auto-hébergé, Fingerprint.com Pro.
+ * Script `sdk.js` chargé par les pages de connexion / inscription du panel.
+ * Aucun moteur embarqué : il charge le script de VOTRE instance BloumeID (https://github.com/BloumeSAS/BloumeID), qui identifie
+ * le navigateur ; l'addon vérifie ensuite le résultat côté serveur avec la clé secrète.
  *
  *   window.UHQSecurity.token('login')  → jeton à usage unique, à joindre à la requête du panel
  */
-import { BloumeID } from '@bloume/id';
-import { getFingerprint } from '@thumbmarkjs/thumbmarkjs';
-import FingerprintJS from '@fingerprintjs/fingerprintjs';
-
 type Action = 'login' | 'register' | 'forgot' | 'test';
-interface PublicConfig {
-  engines: {
-    bloumeid: boolean; thumbmark: boolean; fingerprintjs: boolean;
-    bloumeidServer: { endpoint: string; publicKey: string } | null;
-    fingerprintPro: { publicKey: string; region: string } | null;
-  };
-  badge: boolean;
-}
+interface PublicConfig { bloumeid: { script: string; endpoint: string; publicKey: string } | null; badge: boolean }
 
 const script = document.currentScript as HTMLScriptElement | null;
 const BASE = (script?.src ?? `${location.origin}/addon-proxy/security/sdk.js`).replace(/sdk\.js(\?.*)?$/, '');
@@ -35,6 +20,23 @@ function config(): Promise<PublicConfig | null> {
   return cfgPromise;
 }
 
+let libPromise: Promise<any> | null = null;
+/** Script UMD servi par l'instance BloumeID. Son global `window.BloumeID` est un objet de modules : la classe est `.BloumeID`. */
+function library(src: string): Promise<any> {
+  const w = window as any;
+  const client = () => (typeof w.BloumeID === 'function' ? w.BloumeID : w.BloumeID?.BloumeID ?? null);
+  if (client()) return Promise.resolve(client());
+  libPromise ??= new Promise((resolve) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.onload = () => resolve(client());
+    s.onerror = () => { libPromise = null; resolve(null); };
+    document.head.appendChild(s);
+  });
+  return libPromise;
+}
+
 function browserSummary(): string {
   const ua = navigator.userAgent;
   const b = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Other';
@@ -44,45 +46,16 @@ function browserSummary(): string {
 
 async function collect(action: Action): Promise<{ token: string; assessment?: unknown }> {
   const cfg = await config();
-  const e = cfg?.engines;
   const signals: Record<string, unknown> = { browser: browserSummary() };
-  const jobs: Promise<unknown>[] = [];
-
-  if (!e || e.bloumeid) {
-    jobs.push(withTimeout((async () => {
-      const d = await new BloumeID({ exclude: ['webrtc'], timeoutMs: 400 } as any).getFingerprintData();
-      const as: any = (d.components as any)?.antiSpoof ?? {};
-      signals.bloumeid = {
-        fullHash: d.fullHash, hardwareHash: d.hardwareHash, signalsCount: d.signalsCount, durationMs: d.durationMs,
-        antiSpoof: {
-          isBot: !!as.isBot, isSpoofed: !!as.isSpoofed, isIncognito: !!as.isIncognito, isVirtualMachine: !!as.isVirtualMachine, webdriver: !!as.webdriver,
-          automationArtifacts: (as.automationArtifacts ?? []).slice(0, 10), canvasNoiseDetected: !!as.canvasNoiseDetected, audioNoiseDetected: !!as.audioNoiseDetected,
-          prototypeTampered: !!as.prototypeTampered, tamperedFunctions: (as.tamperedFunctions ?? []).slice(0, 10), stackEngineMismatch: !!as.stackEngineMismatch,
-          timezoneDstMismatch: !!as.timezoneDstMismatch, isTorBrowser: !!as.isTorBrowser,
-        },
-      };
-    })(), 4000));
+  const b = cfg?.bloumeid;
+  if (b) {
+    await withTimeout((async () => {
+      const BloumeID = await library(b.script);
+      const r: any = await new BloumeID({ apiKey: b.publicKey, endpoint: b.endpoint }).get({ tag: { flow: action } });
+      signals.requestId = r?.requestId;
+      if (r?.sealedResult) signals.sealed = r.sealedResult;
+    })(), 6000);
   }
-  if (e?.thumbmark) jobs.push(withTimeout(getFingerprint().then((h: any) => { signals.thumbmark = typeof h === 'string' ? h : h?.thumbmark ?? h?.hash; }), 4000));
-  if (e?.fingerprintjs) jobs.push(withTimeout(FingerprintJS.load({ monitoring: false }).then((fp) => fp.get()).then((r) => { signals.fingerprintjs = { visitorId: r.visitorId, confidence: r.confidence?.score }; }), 4000));
-  if (e?.bloumeidServer) {
-    jobs.push(withTimeout((async () => {
-      const r: any = await new BloumeID({ apiKey: e.bloumeidServer!.publicKey, endpoint: e.bloumeidServer!.endpoint } as any).get({ tag: { flow: action } } as any);
-      signals.bloumeidRequestId = r?.requestId;
-      if (r?.sealedResult) signals.bloumeidSealed = r.sealedResult;
-    })(), 5000));
-  }
-  if (e?.fingerprintPro) {
-    jobs.push(withTimeout((async () => {
-      const region = e.fingerprintPro!.region;
-      const mod: any = await import(/* @vite-ignore */ `https://fpjscdn.net/v3/${encodeURIComponent(e.fingerprintPro!.publicKey)}${region && region !== 'us' ? `?region=${region}` : ''}`);
-      const fp = await mod.load({ region });
-      const r = await fp.get({ tag: { flow: action } });
-      signals.fpProRequestId = r?.requestId;
-    })(), 6000));
-  }
-  await Promise.all(jobs);
-
   const res = await fetch(`${BASE}api/public/collect`, {
     method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, signals }),
   });
