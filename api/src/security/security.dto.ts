@@ -2,7 +2,7 @@ import { IsBoolean, IsIn, IsNumber, IsObject, IsOptional, IsString, MaxLength } 
 
 export class CollectDto {
   @IsIn(['login', 'register', 'forgot', 'test']) action!: string;
-  /** Signaux des moteurs (BloumeID, ThumbmarkJS, FingerprintJS, identifiants de requête serveur) — validés champ par champ dans le service. */
+  /** Identifiant de demande BloumeID, résultat scellé et résumé du navigateur — validés champ par champ dans le service. */
   @IsObject() signals!: Record<string, unknown>;
 }
 
@@ -43,15 +43,7 @@ export class SettingsDto {
   @IsOptional() @IsNumber() maxSignupsPerDeviceDay?: number;
   @IsOptional() @IsBoolean() showBadge?: boolean;
   @IsOptional() @IsNumber() retentionDays?: number;
-  @IsOptional() @IsBoolean() engineBloumeid?: boolean;
-  @IsOptional() @IsBoolean() engineThumbmark?: boolean;
-  @IsOptional() @IsBoolean() engineFingerprintjs?: boolean;
-  @IsOptional() @IsBoolean() bloumeidServerEnabled?: boolean;
   @IsOptional() @IsString() @MaxLength(300) bloumeidEndpoint?: string;
   @IsOptional() @IsString() @MaxLength(300) bloumeidPublicKey?: string;
   @IsOptional() @IsString() @MaxLength(300) bloumeidSecretKey?: string;
-  @IsOptional() @IsBoolean() fpProEnabled?: boolean;
-  @IsOptional() @IsString() @MaxLength(300) fpProPublicKey?: string;
-  @IsOptional() @IsString() @MaxLength(300) fpProSecretKey?: string;
-  @IsOptional() @IsIn(['eu', 'us', 'ap']) fpProRegion?: string;
 }
