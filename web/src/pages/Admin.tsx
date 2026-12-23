@@ -15,7 +15,7 @@ type Dec = 'allow' | 'flag' | 'block';
 interface Overview {
   day: Record<Dec | 'total', number>; week: Record<Dec | 'total', number>; devices: number; banned: number;
   reasons: { reason: string; n: number }[]; days: { d: string; allow: number; flag: number; block: number }[];
-  mode: 'monitor' | 'enforce'; engines: Record<string, boolean | object | null>;
+  mode: 'monitor' | 'enforce'; bloumeid: { configured: boolean; verified: boolean; endpoint: string };
 }
 interface Ev { id: string; at: string; action: string; decision: Dec; would: Dec; score: number; reasons: string[]; device_id: string | null; ip: string; email: string; engines: string[]; browser: string }
 interface Dev { id: string; first_seen: string; last_seen: string; accounts: { id: string; email: string }[]; signups: number; browser: string; banned: boolean; ban_note: string; max_score: number; seen: number }
@@ -38,6 +38,12 @@ export default function Admin() {
         <Badge tone={o.mode === 'enforce' ? 'good' : 'warn'} icon="shield">{t(`mode.${o.mode}`)}</Badge>
       </div>
       <Notice tone="info" icon="settings">{t('settingsHint')}</Notice>
+      {!o.bloumeid.configured && (
+        <Notice tone="warn">
+          {t('notConfigured')} <a href="https://github.com/BloumeSAS/BloumeID" target="_blank" rel="noreferrer">github.com/BloumeSAS/BloumeID</a>
+        </Notice>
+      )}
+      {o.bloumeid.configured && !o.bloumeid.verified && <Notice tone="warn">{t('notVerified')}</Notice>}
       {o.mode === 'monitor' && <Notice tone="warn">{t('modeMonitorHint')}</Notice>}
       <Tabs<Tab> value={tab} onChange={setTab} tabs={[
         { id: 'overview', label: t('tabOverview'), icon: 'activity' }, { id: 'events', label: t('tabEvents'), icon: 'history', count: o.day.block },
@@ -79,11 +85,11 @@ function OverviewTab({ o }: { o: Overview }) {
           </div>
           <div className="row mt-2 text-xs"><Badge tone="good">{t('dec.allow')}</Badge><Badge tone="warn">{t('dec.flag')}</Badge><Badge tone="bad">{t('dec.block')}</Badge></div>
         </Card>
-        <Card title={t('enginesTitle')}>
+        <Card title={t('connTitle')}>
           <div className="stack-sm">
-            {Object.entries(o.engines).map(([k, v]) => (
-              <div key={k} className="row-between text-sm"><span>{t(`engine.${k}`)}</span><Badge tone={v ? 'good' : 'muted'}>{v ? t('engineOn') : t('engineOff')}</Badge></div>
-            ))}
+            <div className="row-between text-sm"><span>{t('connServer')}</span><span className="mono text-xs">{o.bloumeid.endpoint || '—'}</span></div>
+            <div className="row-between text-sm"><span>{t('connKeys')}</span><Badge tone={o.bloumeid.configured ? 'good' : 'muted'}>{o.bloumeid.configured ? t('connSet') : t('connMissing')}</Badge></div>
+            <div className="row-between text-sm"><span>{t('connCheck')}</span><Badge tone={o.bloumeid.verified ? 'good' : 'warn'}>{o.bloumeid.verified ? t('connVerified') : t('connPending')}</Badge></div>
           </div>
         </Card>
       </div>
