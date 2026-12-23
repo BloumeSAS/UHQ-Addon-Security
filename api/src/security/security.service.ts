@@ -1,17 +1,17 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'crypto';
-// @bloume/id expose « ./server » via le champ exports (non lu par la résolution TypeScript « node ») : require typé à la main.
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { BloumeIDServer } = require('@bloume/id/server') as { BloumeIDServer: new (c: { secretKey: string; endpoint?: string; timeoutMs?: number }) => { verifyRequest(id: string): Promise<any>; unsealResult(s: string): any } };
 import { CollectDto, CheckDto } from './security.dto';
 import { Action, Decision, DEFAULT_SETTINGS, Device, SECRET_KEYS, SecurityEvent, SecuritySettings, StoreService } from './store.service';
 import { own, safeKey, stripTrailingSlashes } from '../common/own';
+import { alive, verify } from './bloumeid';
 
 const MASK = '••••••••';
 const TOKEN_TTL_MS = 10 * 60_000;
 const MAX_TOKENS = 20_000;
 const MAX_EVENTS = 20_000;
 const DAY = 86_400_000;
+/** Âge maximal d'une identification BloumeID présentée à la collecte. */
+const MAX_REQUEST_AGE_MS = 10 * 60_000;
 
 export interface Assessment {
   score: number;
@@ -31,6 +31,9 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SecurityService.name);
   private readonly tokens = new Map<string, PendingToken>();
   private timer: NodeJS.Timeout | null = null;
+  /** Identifiants de demande BloumeID déjà utilisés (un résultat ne sert qu'une fois). */
+  private readonly usedRequests = new Map<string, number>();
+  private health: { at: number; base: string; up: boolean } = { at: 0, base: '', up: false };
 
   constructor(private readonly store: StoreService) {}
 
@@ -39,44 +42,49 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
 
   get s(): SecuritySettings { return this.store.data.settings; }
 
-  // ─── Configuration publique (SDK) et panel ──────────────────────────────────
+  // ─── Configuration publique (script navigateur) et panel ────────────────────
+
+  private get base(): string { return stripTrailingSlashes(this.s.bloumeidEndpoint); }
+
+  /** Sans instance BloumeID complète (URL + 2 clés), l'addon ne protège rien. */
+  get configured(): boolean {
+    const s = this.s;
+    return !!(s.bloumeidEndpoint && s.bloumeidPublicKey && s.bloumeidSecretKey);
+  }
+
+  private keysHash(): string {
+    return createHash('sha256').update(`${this.base}|${this.s.bloumeidPublicKey}|${this.s.bloumeidSecretKey}`).digest('hex');
+  }
+
+  /** Au moins une vérification a réussi avec les clés actuelles. */
+  get verified(): boolean { return this.configured && this.store.data.verified === this.keysHash(); }
 
   /** Ce que le navigateur a besoin de savoir : aucun secret. */
   publicConfig() {
     const s = this.s;
     return {
-      engines: {
-        bloumeid: s.engineBloumeid,
-        thumbmark: s.engineThumbmark,
-        fingerprintjs: s.engineFingerprintjs,
-        bloumeidServer: s.bloumeidServerEnabled && s.bloumeidEndpoint && s.bloumeidPublicKey ? { endpoint: `${stripTrailingSlashes(s.bloumeidEndpoint)}/api/v1/fingerprint`, publicKey: s.bloumeidPublicKey } : null,
-        fingerprintPro: s.fpProEnabled && s.fpProPublicKey ? { publicKey: s.fpProPublicKey, region: s.fpProRegion } : null,
-      },
+      bloumeid: this.configured ? { script: `${this.base}/sdk/v1/bloumeid.js`, endpoint: `${this.base}/api/v1/fingerprint`, publicKey: s.bloumeidPublicKey } : null,
       badge: s.showBadge,
     };
   }
 
-  /** Pour le panel (X-Panel-Key) : actions protégées + origines à autoriser dans sa CSP. */
+  /** Pour le panel (X-Panel-Key) : actions protégées + origine de l'instance à autoriser dans sa CSP. */
   panelConfig() {
     const s = this.s;
-    const script: string[] = [];
-    const connect: string[] = [];
-    if (s.bloumeidServerEnabled && s.bloumeidEndpoint) {
-      try { connect.push(new URL(s.bloumeidEndpoint).origin); } catch { /* URL invalide : ignorée */ }
+    const origins: string[] = [];
+    if (s.bloumeidEndpoint) {
+      try { origins.push(new URL(s.bloumeidEndpoint).origin); } catch { /* URL invalide : ignorée */ }
     }
-    if (s.fpProEnabled && s.fpProPublicKey) {
-      script.push('https://fpjscdn.net');
-      connect.push('https://fpjscdn.net', 'https://*.fpjs.io', 'https://api.fpjs.io');
-    }
+    const on = this.configured;
     return {
-      protect: { login: s.protectLogin, register: s.protectRegister, forgot: s.protectForgot },
-      badge: s.showBadge, failOpen: s.failOpen, csp: { script, connect },
+      protect: { login: on && s.protectLogin, register: on && s.protectRegister, forgot: on && s.protectForgot },
+      badge: on && s.showBadge, failOpen: s.failOpen, csp: { script: origins, connect: origins },
     };
   }
 
   // ─── Collecte (navigateur) ──────────────────────────────────────────────────
 
-  /** Le SDK envoie ses signaux : on calcule le risque, on vérifie côté serveur (BloumeID / Fingerprint.com) et on rend un jeton à usage unique. */
+  /** Le navigateur s'est identifié auprès de BloumeID : on vérifie côté serveur, on calcule le risque, on rend un jeton à usage unique. */
   async collect(dto: CollectDto): Promise<{ token: string; assessment?: Assessment }> {
     if (this.tokens.size >= MAX_TOKENS) this.prune(true);
     const a = await this.assess(dto);
@@ -86,91 +94,58 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
     return dto.action === 'test' ? { token, assessment: a } : { token };
   }
 
+  private async bloumeidUp(): Promise<boolean> {
+    if (this.health.base !== this.base || Date.now() - this.health.at > 30_000) this.health = { at: Date.now(), base: this.base, up: await alive(this.base) };
+    return this.health.up;
+  }
+
   private async assess(dto: CollectDto): Promise<Assessment> {
     const s = this.s;
     const sig = dto.signals ?? {};
     const reasons: string[] = [];
     let score = 0;
     const add = (n: number, r: string) => { score += n; if (!reasons.includes(r)) reasons.push(r); };
-    const engines: string[] = [];
-
-    // BloumeID (local) : 104 signaux + sondes anti-spoof / anti-bot (même famille de tests de « mensonges » que CreepJS).
-    const b = sig.bloumeid as any;
-    const fullHash = hex(b?.fullHash);
-    const hw = hex(b?.hardwareHash);
-    if (fullHash) {
-      engines.push('bloumeid');
-      const as = b?.antiSpoof ?? {};
-      if (as.isBot || as.webdriver || (Array.isArray(as.automationArtifacts) && as.automationArtifacts.length)) add(s.blockBots ? 80 : 30, 'BOT');
-      if (as.isSpoofed || as.prototypeTampered || (Array.isArray(as.tamperedFunctions) && as.tamperedFunctions.length) || as.stackEngineMismatch) add(s.blockTampering ? 45 : 15, 'TAMPERING');
-      if (as.canvasNoiseDetected || as.audioNoiseDetected) add(10, 'ANTI_FINGERPRINT');
-      if (as.isVirtualMachine) add(10, 'VIRTUAL_MACHINE');
-      if (as.isTorBrowser) add(s.blockVpn ? 40 : 10, 'TOR');
-      if (as.timezoneDstMismatch) add(10, 'TIMEZONE_MISMATCH');
-      if (as.isIncognito) reasons.push('INCOGNITO');
-    }
-    const thumb = hex(sig.thumbmark);
-    if (thumb) engines.push('thumbmark');
-    const fpjs = hex((sig.fingerprintjs as any)?.visitorId);
-    if (fpjs) engines.push('fingerprintjs');
-
-    // BloumeID serveur : résultat scellé (déchiffré localement) ou vérification par requestId.
-    if (s.bloumeidServerEnabled && s.bloumeidSecretKey) {
-      const v = await this.verifyBloumeid(clean(sig.bloumeidRequestId, 100), typeof sig.bloumeidSealed === 'string' ? sig.bloumeidSealed.slice(0, 20_000) : '');
-      if (v) {
-        engines.push('bloumeid-server');
-        if (v.dangerLevel > 0) add(Math.min(80, v.dangerLevel * 20), `DANGER_LEVEL_${v.dangerLevel}`);
-        if (v.flags?.isBot) add(s.blockBots ? 80 : 30, 'BOT');
-        if (v.flags?.isSpoofed) add(s.blockTampering ? 45 : 15, 'TAMPERING');
-        for (const [k, r] of [['isVpn', 'VPN'], ['isTor', 'TOR'], ['isProxy', 'PROXY'], ['isDatacenter', 'DATACENTER']] as const) if (v.flags?.[k]) add(s.blockVpn ? 40 : 10, r);
-      } else {
-        add(20, 'BLOUMEID_UNVERIFIED');
-      }
-    }
-    // Fingerprint.com (Pro) : vérification côté serveur par la Server API.
-    if (s.fpProEnabled && s.fpProSecretKey) {
-      const e = await this.verifyFpPro(clean(sig.fpProRequestId, 100));
-      if (e) {
-        engines.push('fingerprint-pro');
-        const p = e.products ?? {};
-        if (p.botd?.data?.bot?.result === 'bad') add(s.blockBots ? 80 : 30, 'BOT');
-        if (p.tampering?.data?.result) add(s.blockTampering ? 45 : 15, 'TAMPERING');
-        if (p.vpn?.data?.result) add(s.blockVpn ? 40 : 10, 'VPN');
-        if (p.tor?.data?.result) add(s.blockVpn ? 40 : 10, 'TOR');
-        if (p.proxy?.data?.result) add(s.blockVpn ? 40 : 10, 'PROXY');
-      } else {
-        add(20, 'FINGERPRINT_PRO_UNVERIFIED');
-      }
-    }
-    if (!engines.length) add(40, 'NO_SIGNALS');
-
-    const deviceId = fullHash ?? fpjs ?? thumb ?? null;
     const browser = clean(sig.browser, 120);
-    return { score: Math.min(100, score), reasons, device_id: deviceId ? createHash('sha256').update(deviceId).digest('hex').slice(0, 32) : null, hw: hw ? createHash('sha256').update(hw).digest('hex').slice(0, 32) : null, engines, browser };
-  }
+    const done = (engines: string[], device: string | null = null, hw: string | null = null): Assessment => ({ score: Math.min(100, score), reasons, device_id: device, hw, engines, browser });
+    const unavailable = () => add(s.failOpen ? s.flagThreshold : 100, 'BLOUMEID_UNREACHABLE');
 
-  private async verifyBloumeid(requestId: string, sealed: string) {
-    try {
-      const srv = new BloumeIDServer({ secretKey: this.s.bloumeidSecretKey, endpoint: stripTrailingSlashes(this.s.bloumeidEndpoint), timeoutMs: 3000 });
-      if (sealed) return srv.unsealResult(sealed);
-      if (requestId) return await srv.verifyRequest(requestId);
-    } catch (e: any) {
-      this.logger.warn(`Vérification BloumeID impossible : ${e?.message ?? e}`);
-    }
-    return null;
-  }
+    if (!this.configured) { reasons.push('NOT_CONFIGURED'); return done([]); }
 
-  private async verifyFpPro(requestId: string): Promise<any> {
-    if (!requestId) return null;
-    const host = this.s.fpProRegion === 'us' ? 'api.fpjs.io' : `${this.s.fpProRegion}.api.fpjs.io`;
-    try {
-      const res = await fetch(`https://${host}/events/${encodeURIComponent(requestId)}`, { headers: { 'Auth-API-Key': this.s.fpProSecretKey }, signal: AbortSignal.timeout(3000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
-    } catch (e: any) {
-      this.logger.warn(`Vérification Fingerprint.com impossible : ${e?.message ?? e}`);
-      return null;
+    const requestId = clean(sig.requestId, 100);
+    const sealed = typeof sig.sealed === 'string' ? sig.sealed.slice(0, 20_000) : '';
+    if (!requestId) {
+      // Pas d'identification : instance en panne (politique failOpen) ou script contourné (jeton obligatoire).
+      if (await this.bloumeidUp()) add(s.requireToken ? 100 : s.flagThreshold, 'NO_SIGNALS');
+      else unavailable();
+      return done([]);
     }
+    const v = await verify(this.base, s.bloumeidSecretKey, requestId, sealed);
+    if (!v.ok) {
+      if (v.reason === 'unreachable') unavailable();
+      else add(s.requireToken ? 100 : s.flagThreshold, 'BLOUMEID_UNVERIFIED');
+      return done([]);
+    }
+    const r = v.result;
+    if (this.usedRequests.has(r.requestId) || !(Math.abs(Date.now() - Date.parse(r.createdAt)) <= MAX_REQUEST_AGE_MS)) {
+      add(100, 'REPLAY');
+      return done(['bloumeid']);
+    }
+    this.usedRequests.set(r.requestId, Date.now());
+    if (this.store.data.verified !== this.keysHash()) { this.store.data.verified = this.keysHash(); this.store.persist(); }
+
+    const f = r.flags ?? {};
+    if (r.dangerLevel > 0) add(Math.min(80, r.dangerLevel * 20), `DANGER_LEVEL_${Math.min(5, Math.round(r.dangerLevel))}`);
+    if (f.isBot) add(s.blockBots ? 80 : 30, 'BOT');
+    if (f.isSpoofed) add(s.blockTampering ? 45 : 15, 'TAMPERING');
+    for (const [k, code] of [['isVpn', 'VPN'], ['isTor', 'TOR'], ['isProxy', 'PROXY'], ['isDatacenter', 'DATACENTER']] as const) if (f[k]) add(s.blockVpn ? 40 : 10, code);
+    if (f.isIncognito) reasons.push('INCOGNITO');
+    if (r.action === 'block') { score = Math.max(score, s.blockThreshold); reasons.push('BLOUMEID_RULE'); }
+
+    const sha = (x: string) => createHash('sha256').update(x).digest('hex').slice(0, 32);
+    // Les appareils enregistrés avant la 2.0 (empreinte locale) gardent leur identifiant : un bannissement reste valable.
+    const legacy = hex(r.thumbmark) ? sha(r.thumbmark) : null;
+    const device = legacy && own(this.store.data.devices, legacy) ? legacy : sha(r.visitorId);
+    return done(['bloumeid'], device, hex(r.hardwareHash) ? sha(r.hardwareHash) : null);
   }
 
   // ─── Décision (appelée par le panel) ────────────────────────────────────────
@@ -186,7 +161,9 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
     let a: Assessment = { score: 0, reasons: [], device_id: null, hw: null, engines: [], browser: '' };
     const t = dto.token ? this.tokens.get(dto.token) : undefined;
     if (dto.token) this.tokens.delete(dto.token); // usage unique
-    if (!t || Date.now() - t.at > TOKEN_TTL_MS) {
+    if (!this.configured) {
+      a.reasons.push('NOT_CONFIGURED');
+    } else if (!t || Date.now() - t.at > TOKEN_TTL_MS) {
       a.reasons.push(dto.token ? 'TOKEN_EXPIRED' : 'NO_TOKEN');
       a.score = s.requireToken ? 100 : 30;
     } else {
@@ -208,6 +185,8 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
     let would: Decision = a.score >= s.blockThreshold ? 'block' : a.score >= s.flagThreshold ? 'flag' : 'allow';
     if (!protectedAction) { would = 'allow'; a.reasons.push('NOT_PROTECTED'); }
     let decision: Decision = would;
+    // Clés jamais vérifiées (mauvaise clé, domaine non autorisé…) : on observe seulement, pour ne pas enfermer tout le monde dehors.
+    if (decision === 'block' && this.configured && !this.verified) { decision = 'flag'; a.reasons.push('NOT_VERIFIED_YET'); }
     if (s.mode === 'monitor' && decision === 'block') { decision = 'flag'; a.reasons.push('MONITOR_MODE'); }
     if (decision === 'block' && s.exemptAdmins && dto.role === 'ADMIN') { decision = 'flag'; a.reasons.push('ADMIN_EXEMPT'); }
 
@@ -270,7 +249,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
       week: { total: d7.length, allow: count(d7, 'allow'), flag: count(d7, 'flag'), block: count(d7, 'block') },
       devices: devices.length, banned: devices.filter((d) => d.banned).length,
       reasons: Object.entries(reasons).sort((x, y) => y[1] - x[1]).slice(0, 10).map(([reason, n]) => ({ reason, n })),
-      days, mode: this.s.mode, engines: this.publicConfig().engines,
+      days, mode: this.s.mode, bloumeid: { configured: this.configured, verified: this.verified, endpoint: this.base },
     };
   }
 
@@ -336,8 +315,9 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
       else next[k] = clean(v, 300);
     }
     if (!['monitor', 'enforce'].includes(next.mode)) next.mode = 'enforce';
-    if (!['eu', 'us', 'ap'].includes(next.fpProRegion)) next.fpProRegion = 'eu';
     if (next.bloumeidEndpoint && !/^https?:\/\/[^\s]+$/.test(next.bloumeidEndpoint)) throw new BadRequestException('BLOUMEID_ENDPOINT');
+    if (next.bloumeidPublicKey && !next.bloumeidPublicKey.startsWith('bid_pub_')) throw new BadRequestException('BLOUMEID_PUBLIC_KEY');
+    if (next.bloumeidSecretKey && !next.bloumeidSecretKey.startsWith('bid_sec_')) throw new BadRequestException('BLOUMEID_SECRET_KEY');
     if (next.flagThreshold > next.blockThreshold) next.flagThreshold = next.blockThreshold;
     next.retentionDays = Math.max(1, Math.min(365, next.retentionDays || 30));
     this.store.data.settings = next;
@@ -348,6 +328,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
   private prune(force = false) {
     const now = Date.now();
     for (const [k, v] of this.tokens) if (force || now - v.at > TOKEN_TTL_MS) this.tokens.delete(k);
+    for (const [k, at] of this.usedRequests) if (now - at > 2 * MAX_REQUEST_AGE_MS) this.usedRequests.delete(k);
     const limit = now - this.s.retentionDays * DAY;
     const before = this.store.data.events.length;
     this.store.data.events = this.store.data.events.filter((e) => Date.parse(e.at) >= limit);
