@@ -6,22 +6,32 @@ Protège la **connexion**, l'**inscription** et le **mot de passe oublié** par 
 
 ## Fonctionnalités
 
-- **BloumeID** ([`@bloume/id`](https://www.npmjs.com/package/@bloume/id)) : 104 signaux, sondes anti-spoof et anti-bot (la même famille de tests de « mensonges » que [CreepJS](https://github.com/abrahamjuliot/creepjs)), inclus et open source
-- **ThumbmarkJS** et **FingerprintJS** (open source, télémétrie coupée) inclus en moteurs complémentaires
-- **Vérification côté serveur** en option : votre **serveur BloumeID** auto-hébergé et/ou **Fingerprint.com Pro**
-- Détection des robots et outils d'automatisation, navigateurs falsifiés (anti-détection), machines virtuelles, Tor
+- **[BloumeID](https://github.com/BloumeSAS/BloumeID) uniquement** : votre instance auto-hébergée (MIT). Aucun moteur ni SDK embarqué, aucun tiers contacté
+- **Vérification côté serveur** de chaque identification avec la clé secrète du site, résultat à usage unique (pas de rejeu)
+- Robots et outils d'automatisation, navigateurs falsifiés, VPN / Tor / proxy / datacenter, règles de blocage BloumeID
 - Limite de comptes et d'inscriptions par appareil, appareils bannis
 - Mode **observation** ou **protection active**, administrateurs jamais enfermés dehors, politique « laisser passer si indisponible »
-- Journal des événements, liste des appareils, page « Tester mon navigateur », page « Sécurité du compte » pour chaque utilisateur
+- Journal des événements, liste des appareils, pages « Tester mon navigateur » et « Sécurité du compte »
 - Badge « Protégé par BloumeID » sous les formulaires (option)
+
+## Configuration (obligatoire)
+
+1. Déployez BloumeID depuis **https://github.com/BloumeSAS/BloumeID** (Docker Compose / Coolify).
+2. Dans sa console, créez un **site** et ajoutez le domaine du panel aux domaines autorisés.
+3. Dans le panel : **Paramètres → Extensions → Sécurité (BloumeID)** : URL de l'instance, clé publique (`bid_pub_…`), clé secrète (`bid_sec_…`).
+4. Dans **Sécurité (BloumeID) → Tester mon navigateur**, lancez le test.
+
+Sans l'URL et les deux clés, **rien n'est protégé**. Tant que les clés n'ont jamais été vérifiées, l'addon observe seulement : une mauvaise clé ou un domaine oublié ne peut pas enfermer tout le monde dehors.
 
 ## Fonctionnement
 
-1. Les pages de connexion du panel chargent `sdk.js` depuis l'addon (même origine, aucun tiers par défaut).
-2. Le SDK lance les moteurs ; l'addon calcule le risque et rend un **jeton à usage unique** (10 min).
-3. Le panel joint le jeton à la requête et demande la décision à l'addon (`allow`, `flag`, `block`). La connexion est vérifiée **après** le mot de passe.
+1. Les pages de connexion chargent `sdk.js` depuis l'addon, qui charge le script de **votre** instance BloumeID.
+2. BloumeID identifie le navigateur ; l'addon vérifie le résultat côté serveur, calcule le risque et rend un **jeton à usage unique** (10 min).
+3. Le panel joint le jeton à la requête et demande la décision (`allow`, `flag`, `block`). La connexion est vérifiée **après** le mot de passe.
 
-Les signaux côté navigateur peuvent être falsifiés par un attaquant déterminé : ils rendent les robots et le multi-comptes coûteux ; pour une garantie forte, activez un moteur vérifié côté serveur.
+## Mise à jour depuis la 1.x
+
+ThumbmarkJS, FingerprintJS, Fingerprint.com Pro et le mode sans serveur sont supprimés. **Après la mise à jour, la protection reste coupée tant que votre instance BloumeID n'est pas configurée.**
 
 ## Installation
 
