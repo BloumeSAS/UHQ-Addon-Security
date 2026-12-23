@@ -30,30 +30,28 @@ export interface SecuritySettings {
   /** Badge « Protégé par BloumeID » sous les formulaires. */
   showBadge: boolean;
   retentionDays: number;
-  // ── Moteurs ──
-  engineBloumeid: boolean;
-  engineThumbmark: boolean;
-  engineFingerprintjs: boolean;
-  bloumeidServerEnabled: boolean;
+  // ── Instance BloumeID (seul moteur, clés obligatoires) ──
   bloumeidEndpoint: string;
   bloumeidPublicKey: string;
   bloumeidSecretKey: string;
-  fpProEnabled: boolean;
-  fpProPublicKey: string;
-  fpProSecretKey: string;
-  fpProRegion: 'eu' | 'us' | 'ap';
 }
 
-export const SECRET_KEYS: (keyof SecuritySettings)[] = ['bloumeidSecretKey', 'fpProSecretKey'];
+export const SECRET_KEYS: (keyof SecuritySettings)[] = ['bloumeidSecretKey'];
 
 export const DEFAULT_SETTINGS: SecuritySettings = {
   mode: 'enforce', protectLogin: true, protectRegister: true, protectForgot: true, requireToken: true, failOpen: true, exemptAdmins: true,
   blockThreshold: 70, flagThreshold: 40, blockBots: true, blockTampering: true, blockVpn: false,
   maxAccountsPerDevice: 3, maxSignupsPerDeviceDay: 2, showBadge: true, retentionDays: 30,
-  engineBloumeid: true, engineThumbmark: true, engineFingerprintjs: true,
-  bloumeidServerEnabled: false, bloumeidEndpoint: '', bloumeidPublicKey: '', bloumeidSecretKey: '',
-  fpProEnabled: false, fpProPublicKey: '', fpProSecretKey: '', fpProRegion: 'eu',
+  bloumeidEndpoint: '', bloumeidPublicKey: '', bloumeidSecretKey: '',
 };
+
+/** Ne garde que les réglages connus (les anciens moteurs et leurs clés sont effacés du fichier). */
+export function cleanSettings(raw: unknown): SecuritySettings {
+  const src = (raw ?? {}) as Record<string, unknown>;
+  const out = { ...DEFAULT_SETTINGS } as unknown as Record<string, unknown>;
+  for (const k of Object.keys(DEFAULT_SETTINGS)) if (src[k] !== undefined) out[k] = src[k];
+  return out as unknown as SecuritySettings;
+}
 
 export interface Device {
   id: string;
@@ -89,6 +87,8 @@ export interface SecurityEvent {
 }
 
 interface StoreData {
+  /** Empreinte des clés BloumeID qui ont réussi au moins une vérification : tant qu'elle manque, rien n'est bloqué. */
+  verified: string | null;
   settings: SecuritySettings;
   devices: Record<string, Device>;
   events: SecurityEvent[];
@@ -99,7 +99,7 @@ interface StoreData {
 export class StoreService implements OnModuleInit {
   private readonly logger = new Logger(StoreService.name);
   private readonly dbPath: string;
-  data: StoreData = { settings: { ...DEFAULT_SETTINGS }, devices: {}, events: [] };
+  data: StoreData = { settings: { ...DEFAULT_SETTINGS }, devices: {}, events: [], verified: null };
   private readOnly = false;
   private timer: NodeJS.Timeout | null = null;
 
@@ -112,7 +112,7 @@ export class StoreService implements OnModuleInit {
     try {
       if (fs.existsSync(this.dbPath)) {
         const p = JSON.parse(fs.readFileSync(this.dbPath, 'utf8'));
-        this.data = { settings: { ...DEFAULT_SETTINGS, ...(p?.settings ?? {}) }, devices: p?.devices ?? {}, events: Array.isArray(p?.events) ? p.events : [] };
+        this.data = { settings: cleanSettings(p?.settings), devices: p?.devices ?? {}, events: Array.isArray(p?.events) ? p.events : [], verified: typeof p?.verified === 'string' ? p.verified : null };
         this.logger.log(`Données chargées depuis ${this.dbPath}`);
       } else {
         this.persistNow();
@@ -130,7 +130,7 @@ export class StoreService implements OnModuleInit {
   }
 
   restore(d: Partial<StoreData>): void {
-    this.data = { settings: { ...DEFAULT_SETTINGS, ...(d.settings ?? {}) }, devices: d.devices ?? {}, events: Array.isArray(d.events) ? d.events : [] };
+    this.data = { settings: cleanSettings(d.settings), devices: d.devices ?? {}, events: Array.isArray(d.events) ? d.events : [], verified: null };
     this.persistNow();
   }
 
