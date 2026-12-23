@@ -10,7 +10,6 @@ Official free add-on for [UHQ Panel OS](https://github.com/BloumeSAS/UHQ-Panel-O
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-0ea5e9)](https://uhq-panel-os-docs.bloume.fr/addons/official/security)
 [![Video](https://img.shields.io/badge/video-YouTube-red?logo=youtube)](https://youtu.be/kQJuCGh7cV8)
-[![BloumeID](https://img.shields.io/npm/v/@bloume/id?label=%40bloume%2Fid&color=635bff)](https://www.npmjs.com/package/@bloume/id)
 
 🇬🇧 English · [🇫🇷 Français](README.fr.md)
 
@@ -20,22 +19,32 @@ Official free add-on for [UHQ Panel OS](https://github.com/BloumeSAS/UHQ-Panel-O
 
 ## Features
 
-- **BloumeID** ([`@bloume/id`](https://www.npmjs.com/package/@bloume/id)) — 104 browser signals, anti-spoofing and anti-bot probes (the same family of "lie detection" tests as [CreepJS](https://github.com/abrahamjuliot/creepjs)), bundled and open source
-- **ThumbmarkJS** and **FingerprintJS** (open source, telemetry off) bundled as extra engines
-- Optional **server-side verification**: your self-hosted **BloumeID server** and/or **Fingerprint.com Pro**
-- Detects bots and automation (WebDriver, Puppeteer, Playwright…), tampered / anti-detect browsers, virtual machines, Tor
+- **[BloumeID](https://github.com/BloumeSAS/BloumeID) only** — your own self-hosted instance (MIT). No fingerprinting engine or SDK is bundled, no third party is contacted
+- **Server-side verification** of every identification with the site's secret key, single-use results (no replay)
+- Detects bots and automation, tampered browsers, VPN / Tor / proxy / datacenter networks, and applies BloumeID block rules
 - Limits accounts and sign-ups per device, bans devices
 - **Monitor** mode (log only) or **active protection**, administrators never locked out, fail-open policy
-- Event log, device list, “Test my browser” page, “Account security” page for every user (their devices)
+- Event log, device list, “Test my browser” page, “Account security” page for every user
 - Optional “Protected by BloumeID” badge under the forms
+
+## Setup (required)
+
+1. Deploy BloumeID from **https://github.com/BloumeSAS/BloumeID** (Docker Compose / Coolify).
+2. In its console, create a **site** and add your panel's domain to the allowed domains.
+3. In the panel: **Settings → Extensions → Security (BloumeID)**: instance URL, public key (`bid_pub_…`), secret key (`bid_sec_…`).
+4. In **Security (BloumeID) → Test my browser**, run the test.
+
+Without the URL and both keys **nothing is protected**. With keys that never verified successfully, the add-on only observes, so a wrong key or a missing domain cannot lock everyone out.
 
 ## How it works
 
-1. The panel's sign-in / sign-up / password-reset pages load `sdk.js` from the add-on (same origin, no third party by default).
-2. The SDK runs the engines and sends the signals to the add-on, which scores the risk (and verifies server-side engines) and returns a **single-use token** (10 min).
-3. The panel sends the token with the request and asks the add-on for a decision (`allow`, `flag`, `block`) with the panel API key. Sign-in is checked **after** the password, so a wrong password reveals nothing.
+1. The sign-in / sign-up / password-reset pages load `sdk.js` from the add-on, which loads the script of **your** BloumeID instance.
+2. BloumeID identifies the browser; the add-on verifies the result server-side with the secret key, scores the risk and returns a **single-use token** (10 min).
+3. The panel sends the token with the request and asks for a decision (`allow`, `flag`, `block`) with the panel API key. Sign-in is checked **after** the password.
 
-Client-side signals can be forged by a determined attacker: the local engines raise the cost of bots and multi-accounting; for strong guarantees enable a server-side engine.
+## Upgrading from 1.x
+
+ThumbmarkJS, FingerprintJS, Fingerprint.com Pro and the offline mode were removed. **After the upgrade, protection stays off until your BloumeID instance is configured.**
 
 ## Requirements
 
@@ -70,7 +79,7 @@ docker run -d --name uhq-addon-security -p 3110:3110 \
 
 ## Security
 
-Every user / admin request is verified by the panel (`/api/panel/security/me`). Panel ↔ add-on calls require the panel API key (`X-Panel-Key`, constant-time comparison). Secrets (BloumeID / Fingerprint.com secret keys) are never returned to the browser, and revealed only after the admin's password. Report vulnerabilities privately — see the [UHQ Panel OS security policy](https://github.com/BloumeSAS/UHQ-Panel-OS/blob/main/SECURITY.md).
+Every user / admin request is verified by the panel (`/api/panel/security/me`). Panel ↔ add-on calls require the panel API key (`X-Panel-Key`, constant-time comparison). Secrets (the BloumeID secret key) are never returned to the browser, and revealed only after the admin's password. Report vulnerabilities privately — see the [UHQ Panel OS security policy](https://github.com/BloumeSAS/UHQ-Panel-OS/blob/main/SECURITY.md).
 
 ## Development
 
@@ -99,4 +108,4 @@ The list updates automatically from [GitHub Sponsors](https://github.com/sponsor
 
 ## License
 
-[MIT](LICENSE) © [Bloume SAS](https://bloume.fr) · BloumeID, ThumbmarkJS and FingerprintJS are MIT-licensed.
+[MIT](LICENSE) © [Bloume SAS](https://bloume.fr) · BloumeID is MIT-licensed.
