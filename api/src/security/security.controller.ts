@@ -1,11 +1,15 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, HttpException, Param, Post, Put, Query, Req } from '@nestjs/common';
 import { Request } from 'express';
 import { PanelAuthService } from '../auth/panel-auth.service';
 import { BanDto, CheckDto, CollectDto, LinkDto, SettingsDto } from './security.dto';
 import { SecurityService } from './security.service';
+import { clientAddress, RateLimit } from '../common/rate-limit';
 
 @Controller('api')
 export class SecurityController {
+  /** La collecte est publique : bornée par adresse (large, plusieurs personnes peuvent partager la même). */
+  private readonly collectLimit = new RateLimit(60, 60_000);
+
   constructor(private readonly svc: SecurityService, private readonly auth: PanelAuthService) {}
 
   // ─── Public (SDK chargé par les pages de connexion / inscription) ────────────
@@ -18,7 +22,8 @@ export class SecurityController {
   /** Signaux du navigateur → jeton à usage unique (10 min) que le panel vérifie au login / à l'inscription. */
   @Post('public/collect')
   @HttpCode(200)
-  collect(@Body() dto: CollectDto) {
+  collect(@Body() dto: CollectDto, @Req() req: Request) {
+    if (!this.collectLimit.allow(clientAddress(req))) throw new HttpException('Trop de demandes', 429);
     return this.svc.collect(dto);
   }
 
