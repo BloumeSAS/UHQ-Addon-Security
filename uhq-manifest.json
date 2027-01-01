@@ -1,6 +1,6 @@
 {
   "name": "Security",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Protection de la connexion, de l'inscription et du mot de passe oublié par empreinte d'appareil avec votre instance BloumeID (open source, auto-hébergée, clés obligatoires) : robots, navigateurs falsifiés, multi-comptes, appareils bannis.",
   "icon": "ShieldCheck",
   "author": {
