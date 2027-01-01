@@ -86,9 +86,10 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
 
   /** Le navigateur s'est identifié auprès de BloumeID : on vérifie côté serveur, on calcule le risque, on rend un jeton à usage unique. */
   async collect(dto: CollectDto): Promise<{ token: string; assessment?: Assessment }> {
-    if (this.tokens.size >= MAX_TOKENS) this.prune(true);
     const a = await this.assess(dto);
     const token = randomBytes(24).toString('base64url');
+    // Plein : seuls les plus anciens partent (une Map garde l'ordre d'arrivée), les visiteurs en cours gardent leur jeton.
+    while (this.tokens.size >= MAX_TOKENS) this.tokens.delete(this.tokens.keys().next().value!);
     this.tokens.set(token, { ...a, action: dto.action as Action, at: Date.now() });
     // Le détail n'est renvoyé qu'au test volontaire (page « Tester mon navigateur ») : un jeton « test » ne vaut pour aucune autre action.
     return dto.action === 'test' ? { token, assessment: a } : { token };
@@ -325,9 +326,9 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
     return this.settingsMasked();
   }
 
-  private prune(force = false) {
+  private prune() {
     const now = Date.now();
-    for (const [k, v] of this.tokens) if (force || now - v.at > TOKEN_TTL_MS) this.tokens.delete(k);
+    for (const [k, v] of this.tokens) if (now - v.at > TOKEN_TTL_MS) this.tokens.delete(k);
     for (const [k, at] of this.usedRequests) if (now - at > 2 * MAX_REQUEST_AGE_MS) this.usedRequests.delete(k);
     const limit = now - this.s.retentionDays * DAY;
     const before = this.store.data.events.length;
